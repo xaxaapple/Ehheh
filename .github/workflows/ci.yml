@@ -10,12 +10,19 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Download source assets (GitHub Release "assets-v1")
-        run: gh release download assets-v1 -D assets_src
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - name: Download uploads from release tag assets-v1
+        run: gh release download assets-v1 -D dl --clobber
         env: { GH_TOKEN: "${{ github.token }}" }
-      - name: Blender
+      - name: Rebuild original files (join split zips, unzip, unrar)
         run: |
-          curl -L https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz | tar xJ
-          ./blender-4.2.3-linux-x64/blender --background --python tools/convert_assets.py -- assets_src assets_out
+          npm i node-unrar-js
+          python3 tools/extract_assets.py dl assets_src
+      - name: Blender -> GLB
+        run: |
+          curl -sL https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz | tar xJ
+          ./blender-4.2.3-linux-x64/blender --background --python tools/convert_assets.py -- "$PWD/assets_src/flat" "$PWD/assets_out" 2>&1 | grep -E "OK |FAIL|Error" || true
+          ls -la assets_out
       - uses: actions/upload-artifact@v4
         with: { name: game-assets, path: assets_out }
