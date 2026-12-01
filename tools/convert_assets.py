@@ -56,14 +56,44 @@ def fix_knife():
             if "blade" in m.name.lower(): pbr(m, color=(0.75,0.76,0.78,1), metallic=1.0, roughness=0.18)
             else: pbr(m, color=(0.05,0.03,0.02,1), roughness=0.55)
 
+def unparent_all():
+    # deep parent chains (e.g. ~100 seed spheres) blow the glTF exporter's recursion
+    for o in list(bpy.context.scene.objects):
+        if o.parent:
+            m = o.matrix_world.copy(); o.parent = None; o.matrix_world = m
+
+def simplify_materials():
+    # fallback: flat Principled BSDF, keeping only the first image texture found as base color
+    for mat in bpy.data.materials:
+        if not mat.use_nodes: continue
+        nt = mat.node_tree
+        imgs = [n.image for n in nt.nodes if n.type == 'TEX_IMAGE' and n.image]
+        col = (0.8, 0.8, 0.8, 1)
+        b = nt.nodes.get("Principled BSDF")
+        if b: col = tuple(b.inputs["Base Color"].default_value)
+        for n in list(nt.nodes): nt.nodes.remove(n)
+        out = nt.nodes.new("ShaderNodeOutputMaterial"); b = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        b.inputs["Base Color"].default_value = col
+        nt.links.new(b.outputs["BSDF"], out.inputs["Surface"])
+        if imgs:
+            t = nt.nodes.new("ShaderNodeTexImage"); t.image = imgs[0]
+            nt.links.new(t.outputs["Color"], b.inputs["Base Color"])
+
 def export(name, tris, maxpx):
-    inventory(name)
+    sys.setrecursionlimit(50000)
     for o in [o for o in bpy.context.scene.objects if o.type not in ('MESH',)]:
         bpy.data.objects.remove(o, do_unlink=True)
-    for o in bpy.context.scene.objects: decimate_to(o, tris)
+    unparent_all()
+    for o in list(bpy.context.scene.objects): decimate_to(o, tris)
     cap_textures(maxpx)
-    bpy.ops.export_scene.gltf(filepath=os.path.join(out, name + ".glb"), export_format='GLB',
-                              export_image_format='JPEG', export_apply=True)
+    inventory(name)          # after decimation: real triangle counts of what is exported
+    path = os.path.join(out, name + ".glb")
+    kw = dict(filepath=path, export_format='GLB', export_image_format='JPEG', export_apply=True)
+    try:
+        bpy.ops.export_scene.gltf(**kw)
+    except Exception as e:
+        print("retry with simplified materials:", name, repr(e)[:120])
+        simplify_materials(); bpy.ops.export_scene.gltf(**kw)
 
 jobs = [  # (name, loader, triangle budget, texture cap)
  ("knife",  lambda: bpy.ops.wm.obj_import(filepath=f"{src}/hunting_knife.obj"), 60000, 2048, fix_knife),
