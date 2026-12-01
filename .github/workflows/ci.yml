@@ -1,0 +1,21 @@
+name: ci
+on: [push, workflow_dispatch]
+jobs:
+  core-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: g++ -std=c++17 -O1 -Wall -o slicer_test tests/slicer_test.cpp core/slicer.cpp && ./slicer_test
+  assets:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download source assets (GitHub Release "assets-v1")
+        run: gh release download assets-v1 -D assets_src
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - name: Blender
+        run: |
+          curl -L https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz | tar xJ
+          ./blender-4.2.3-linux-x64/blender --background --python tools/convert_assets.py -- assets_src assets_out
+      - uses: actions/upload-artifact@v4
+        with: { name: game-assets, path: assets_out }
