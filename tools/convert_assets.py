@@ -7,6 +7,7 @@ os.makedirs(out, exist_ok=True)
 def reset(): bpy.ops.wm.read_factory_settings(use_empty=True)
 
 def decimate_to(obj, target_tris):
+    if obj.data.users > 1: obj.data = obj.data.copy()
     tris = sum(len(p.vertices)-2 for p in obj.data.polygons)
     if tris <= target_tris: return
     m = obj.modifiers.new("dec", 'DECIMATE'); m.ratio = max(0.001, target_tris/tris)
@@ -18,7 +19,45 @@ def cap_textures(maxpx):
         if im.size[0] > maxpx or im.size[1] > maxpx:
             im.scale(min(im.size[0], maxpx), min(im.size[1], maxpx))
 
+import json
+def inventory(name):
+    rows=[]
+    for o in bpy.context.scene.objects:
+        if o.type!='MESH': continue
+        d=o.dimensions
+        rows.append(dict(obj=o.name,tris=sum(len(p.vertices)-2 for p in o.data.polygons),
+            dim=[round(d.x,3),round(d.y,3),round(d.z,3)],mats=[m.name for m in o.data.materials if m]))
+    json.dump(rows,open(os.path.join(out,name+".inventory.json"),"w"),indent=1)
+
+def pbr(mat, base=None, normal=None, rough=None, metal=None, color=None, metallic=0.0, roughness=0.5):
+    mat.use_nodes=True; nt=mat.node_tree; b=nt.nodes.get("Principled BSDF") or nt.nodes.new("ShaderNodeBsdfPrincipled")
+    def img(path, cs):
+        n=nt.nodes.new("ShaderNodeTexImage"); n.image=bpy.data.images.load(path); n.image.colorspace_settings.name=cs; return n
+    if color: b.inputs["Base Color"].default_value=color
+    b.inputs["Metallic"].default_value=metallic; b.inputs["Roughness"].default_value=roughness
+    if base and os.path.exists(base): nt.links.new(img(base,"sRGB").outputs["Color"], b.inputs["Base Color"])
+    if rough and os.path.exists(rough): nt.links.new(img(rough,"Non-Color").outputs["Color"], b.inputs["Roughness"])
+    if metal and os.path.exists(metal): nt.links.new(img(metal,"Non-Color").outputs["Color"], b.inputs["Metallic"])
+    if normal and os.path.exists(normal):
+        nm=nt.nodes.new("ShaderNodeNormalMap"); nt.links.new(img(normal,"Non-Color").outputs["Color"], nm.inputs["Color"]); nt.links.new(nm.outputs["Normal"], b.inputs["Normal"])
+
+def fix_table():
+    t=f"{src}/table_aiStandardSurface1_"
+    for o in bpy.context.scene.objects:
+        if o.type!='MESH': continue
+        o.data.materials.clear(); m=bpy.data.materials.new("table")
+        pbr(m, t+"BaseColor.png", t+"Normal.png", t+"Roughness.png", t+"Metalness.png"); o.data.materials.append(m)
+
+def fix_knife():
+    for o in bpy.context.scene.objects:
+        if o.type!='MESH': continue
+        for i,m in enumerate(o.data.materials):
+            if m is None: continue
+            if "blade" in m.name.lower(): pbr(m, color=(0.75,0.76,0.78,1), metallic=1.0, roughness=0.18)
+            else: pbr(m, color=(0.05,0.03,0.02,1), roughness=0.55)
+
 def export(name, tris, maxpx):
+    inventory(name)
     for o in [o for o in bpy.context.scene.objects if o.type not in ('MESH',)]:
         bpy.data.objects.remove(o, do_unlink=True)
     for o in bpy.context.scene.objects: decimate_to(o, tris)
@@ -27,15 +66,17 @@ def export(name, tris, maxpx):
                               export_image_format='JPEG', export_apply=True)
 
 jobs = [  # (name, loader, triangle budget, texture cap)
- ("knife",  lambda: bpy.ops.wm.obj_import(filepath=f"{src}/hunting_knife.obj"), 60000, 2048),
- ("table",  lambda: bpy.ops.wm.obj_import(filepath=f"{src}/format2.obj"),       80000, 4096),
- ("grenade",lambda: bpy.ops.wm.open_mainfile(filepath=f"{src}/RGD5_grenade.blend"), 40000, 2048),
- ("melon_cherry", lambda: bpy.ops.wm.open_mainfile(filepath=f"{src}/Watermelon and Cherries.blend"), 120000, 2048),
- ("fruits", lambda: bpy.ops.wm.open_mainfile(filepath=f"{src}/Fruits.blend"), 120000, 2048),
- ("lime",   lambda: bpy.ops.wm.open_mainfile(filepath=f"{src}/LIME.blend"),    60000, 2048),
+ ("knife",  lambda: bpy.ops.wm.obj_import(filepath=f"{src}/hunting_knife.obj"), 60000, 2048, fix_knife),
+ ("table",  lambda: bpy.ops.wm.obj_import(filepath=f"{src}/format2.obj"),       80000, 4096, fix_table),
+ ("grenade",lambda: bpy.ops.wm.open_mainfile(filepath=f"{src}/RGD5_grenade.blend"), 40000, 2048, None),
+ ("melon_cherry", lambda: bpy.ops.wm.open_mainfile(filepath=f"{src}/Watermelon and Cherries.blend"), 120000, 2048, None),
+ ("fruits", lambda: bpy.ops.wm.open_mainfile(filepath=f"{src}/Fruits.blend"), 120000, 2048, None),
+ ("lime",   lambda: bpy.ops.wm.open_mainfile(filepath=f"{src}/LIME.blend"),    60000, 2048, None),
 ]
-for name, load, tris, px in jobs:
+for name, load, tris, px, post in jobs:
     try:
-        reset(); load(); export(name, tris, px); print("OK", name)
+        reset(); load()
+        if post: post()
+        export(name, tris, px); print("OK", name)
     except Exception as e:
         print("FAIL", name, e)
